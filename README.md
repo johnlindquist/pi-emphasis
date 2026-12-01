@@ -126,6 +126,12 @@ Environment variables. Set them in the shell before starting Pi, or in your shel
 - `PI_EMPHASIS_ROUND_CAPS=0`: square chips, for fonts without Nerd Font symbols.
 - `PI_EMPHASIS_PILL_ICONS=0`: no icons in pills or on labels.
 - `PI_EMPHASIS_GUIDANCE=0`: do not add the reply-style rules to the prompt.
+- `PI_EMPHASIS_PORTABLE=0`: send tool text as written, without the emoji redraw (below).
+- `PI_EMPHASIS_PORTABLE_TOOLS`: which tool fields leave the terminal, as `tool:field` pairs separated by commas (default `plannotator_inbox:body`).
+
+### Outside the terminal
+
+Text the agent sends through another tool, such as a Plannotator Inbox message, never reaches Pi's terminal, so Nerd Font icons and colors cannot draw it. Just before such a tool runs, the extension rewrites its text with emoji: `[[Done]]` becomes `✅ **Done**`, `**Next:**` becomes `➡️ **Next:**`, and `## Finding` becomes `## 🔍 Finding`. Code, fences, and the choice and `Recommended:` lines of `:::question` blocks are left as written.
 
 To add a word, an icon or a synonym, edit the tables at the top of [`index.ts`](index.ts). The rules are the `replyGuidance` function in the same file.
 

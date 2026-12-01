@@ -243,6 +243,90 @@ function decorateLine(line: string, palette: Palette, open: string, close: strin
 	return result;
 }
 
+// Emoji stand-ins for the Nerd Font icons, for text that leaves the terminal (Inbox messages, issue comments).
+/** The emoji each pill word carries outside the terminal. Words without one show their tone's circle. */
+export const PILL_EMOJI: Record<string, string> = {
+	done: "✅", passed: "✅", pass: "✅", complete: "✅", completed: "✅", ok: "✅", verified: "✅", ready: "✅",
+	observed: "👀", recommended: "⭐", fixed: "🔧", live: "🚀", shipped: "🚀", approved: "👍", keep: "📌", merged: "🔀", healthy: "💚",
+	failed: "❌", fail: "❌", failing: "❌", error: "❌", rejected: "❌",
+	blocked: "⛔", broken: "💔", unsafe: "☢️", down: "🔻",
+	"needs you": "🙋", decision: "🔀", unverified: "❓", "at risk": "⚠️",
+	"in progress": "🔄", pending: "⏳", waiting: "⏳", partial: "🌓", skipped: "⏭️",
+	inferred: "💭", new: "🆕", changed: "✏️", optional: "➕", "costs money": "💸",
+	destructive: "🗑️", irreversible: "🔒", review: "👀", stale: "🕸️", draft: "📝", safe: "🛡️", todo: "📋",
+	brainstorm: "💡", investigate: "🔬", preview: "👁️", implement: "🛠️", qualify: "🧪",
+	owned: "👤", shared: "👥", foreign: "🌐",
+};
+const TONE_EMOJI: Record<PillTone, string> = { error: "🔴", warning: "🟡", success: "🟢", danger: "🟥", mode: "🔷", owner: "🔵", neutral: "⚪" };
+/** The emoji a heading, leading bold label, or action lead-in takes outside the terminal. */
+export const LABEL_EMOJI: Record<string, string> = {
+	finding: "🔍", terminal: "💻", folder: "📁", file: "📄", branch: "🌿", review: "👀", ideas: "💡", cause: "⚡", fix: "🛠️",
+	risk: "⚠️", limits: "🚧", next: "➡️", rollback: "↩️", undo: "↩️", options: "📋", result: "🏁", why: "❔", how: "⚙️",
+	cost: "💲", rule: "📏", example: "🧩", checked: "☑️", pills: "🏷️", colors: "🎨", icons: "⭐", scoreboard: "📊",
+	verdict: "⚖️", effect: "🎯", evidence: "🔎", plan: "🗺️", status: "📶", decision: "🔀",
+	check: "☑️", do: "👉", unblock: "🔓", left: "📝", run: "▶️", guard: "🛡️", see: "👀",
+};
+const HAS_EMOJI = /^\s*\p{Extended_Pictographic}/u;
+const EMOJI_ACTION = new RegExp(`(?<![\\p{Extended_Pictographic}\\uFE0F] )\\*\\*(${Object.keys(ACTION_ICONS).join("|")}):\\*\\*`, "giu");
+// Inside :::question/:::action blocks, choice and Recommended lines must keep their exact words.
+const BLOCK_KEY_LINE = /^\s*(?:[-*+]\s+\[[ xX]\]|Recommended:)/;
+
+function labelEmoji(label: string): string | undefined {
+	if (HAS_EMOJI.test(label) || OWN_ICON.test(label)) return undefined;
+	const word = label.replace(/[:\s]+$/, "").trim().toLowerCase();
+	if (LABEL_ICONS[word]) return LABEL_EMOJI[word];
+	return label.trimEnd().endsWith(":") && ACTION_ICONS[word] ? LABEL_EMOJI[word] : undefined;
+}
+
+/** The same markup as `decorate`, drawn with emoji and plain Markdown so it reads the same wherever Markdown is shown. */
+export function portable(markdown: string): string {
+	let fence: string | undefined;
+	let inBlock = false;
+	return markdown.split("\n").map((line) => {
+		const fenceMatch = line.match(FENCE);
+		if (fence) {
+			if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length) fence = undefined;
+			return line;
+		}
+		if (fenceMatch) {
+			fence = fenceMatch[1];
+			return line;
+		}
+		if (/^\s*:::/.test(line)) {
+			inBlock = /^\s*:::\S/.test(line);
+			return line;
+		}
+		if (inBlock && BLOCK_KEY_LINE.test(line)) return line;
+		const heading = line.match(/^( {0,3}#{1,6}\s+)(.+)$/);
+		if (heading) {
+			const emoji = labelEmoji(heading[2]);
+			return emoji ? `${heading[1]}${emoji} ${heading[2]}` : line;
+		}
+		const lead = line.replace(LEAD_LABEL, (match, before: string, label: string, after: string) => {
+			const emoji = labelEmoji(label);
+			return emoji ? `${before.slice(0, -2)}${emoji} **${label}${after}` : match;
+		});
+		// Odd parts are inline code spans, which stay untouched.
+		return lead.split(/(`+[^`]*?`+)/g).map((part, i) => i % 2 === 1 ? part : part
+			.replace(EMOJI_ACTION, (match, word: string) => `${LABEL_EMOJI[word.toLowerCase()]} ${match}`)
+			.replace(/\[\[([^\[\]\n]{1,32})\]\]/g, (match, label: string) => {
+				if (!label.trim()) return match;
+				const { word, key } = splitLabel(label);
+				return `${PILL_EMOJI[key] ?? TONE_EMOJI[toneOf(label)]} **${word || label.trim()}**`;
+			})).join("");
+	}).join("\n");
+}
+
+/** Tool fields that carry a reply to somewhere other than this terminal, as `tool:field`. */
+export function portableFields(env = process.env.PI_EMPHASIS_PORTABLE_TOOLS): Record<string, string[]> {
+	const fields: Record<string, string[]> = {};
+	for (const entry of (env ?? "plannotator_inbox:body").split(",")) {
+		const [tool, field] = entry.trim().split(":");
+		if (tool && field) (fields[tool] ??= []).push(field);
+	}
+	return fields;
+}
+
 const pills = (words: string[]) => words.map((w) => `[[${w}]]`).join(", ");
 const titled = (words: string[]) => words.map((w) => w[0].toUpperCase() + w.slice(1)).join(", ");
 
@@ -278,7 +362,8 @@ export function replyGuidance(): string {
   - [[Inferred]]: what it was inferred from. "From the last three deploy logs; I did not reproduce it."
   - [[Done]], [[Fixed]], or [[Live]]: where to see it. "**See:** the address, file, or command that shows it."
 - **Headings and code.** Use \`##\` headings; \`###\` and deeper show their hash marks. Reserve inline code for literals the user may copy or search (paths, commands, exact identifiers); otherwise name subjects in plain words. Blockquotes render dim: asides only, never a caveat the user must see.
-- **Copyable text stays clean.** Keep pills out of paths, commands, code, literal output, and machine-readable data. Omit pills and tree shapes when the user asks for plain text, ASCII, or an exact format.`;
+- **Copyable text stays clean.** Keep pills out of paths, commands, code, literal output, and machine-readable data. Omit pills and tree shapes when the user asks for plain text, ASCII, or an exact format.
+- **Other places use the same markup.** Text you send through ${Object.keys(portableFields()).join(", ")} is redrawn with emoji on the way out, so write pills, labels, and lead-ins there exactly as here.`;
 }
 
 /** Earlier name, kept for callers of the first release. */
@@ -297,6 +382,14 @@ export default function emphasis(pi: ExtensionAPI) {
 		const sections = (event.systemPromptOptions.sections ??= {});
 		if (currentTheme && process.env.PI_EMPHASIS_GUIDANCE !== "0") sections.reply_style = replyGuidance();
 		else delete sections.reply_style;
+	});
+	// Text leaving the terminal through a tool (an Inbox message) is redrawn with emoji, since no Nerd Font or ANSI reaches it.
+	pi.on("tool_call", (event) => {
+		if (!currentTheme || process.env.PI_EMPHASIS_GUIDANCE === "0" || process.env.PI_EMPHASIS_PORTABLE === "0") return;
+		const input = event.input as Record<string, unknown>;
+		for (const field of portableFields()[event.toolName] ?? []) {
+			if (typeof input[field] === "string") input[field] = portable(input[field]);
+		}
 	});
 	pi.registerMarkdownTransformer((markdown, context) => {
 		if (!currentTheme || context.messageType !== "assistant") return markdown;

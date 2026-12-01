@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CONTEXT_WORDS, VOCABULARY, createPalette, decorate, replyGuidance, toneOf, type ThemeLike } from "../index.ts";
+import { CONTEXT_WORDS, VOCABULARY, createPalette, decorate, portable, portableFields, replyGuidance, toneOf, type ThemeLike } from "../index.ts";
 
 // A theme whose colors are readable tags, so tests can assert on what was colored.
 const theme = {
@@ -104,4 +104,39 @@ describe("reply guidance", () => {
 		}
 	});
 	test("addresses any user", () => expect(text).not.toMatch(/\bJohn\b|~\/dev/));
+});
+
+describe("portable (emoji) drawing", () => {
+	test("pills become an emoji and a bold word, synonyms and detail kept", () => {
+		expect(portable("[[Done]] and [[Failed: 3 tests]]")).toBe("✅ **Done** and ❌ **Failed: 3 tests**");
+		expect(portable("[[completed]]")).toBe("✅ **Done**");
+		expect(portable("[[Anything else]]")).toBe("⚪ **Anything else**");
+	});
+	test("every taught pill word has its own emoji, not a tone circle", () => {
+		for (const word of [...Object.values(VOCABULARY).flatMap((w) => w.core), ...CONTEXT_WORDS]) {
+			expect(portable(`[[${word}]]`)).not.toMatch(/^[🔴🟡🟢🟥🔷🔵⚪]/u);
+		}
+	});
+	test("labels, headings and lead-ins take one emoji", () => {
+		expect(portable("## Finding")).toBe("## 🔍 Finding");
+		expect(portable("- **Cause:** x")).toBe("- ⚡ **Cause:** x");
+		expect(portable("**Next:** go")).toBe("➡️ **Next:** go");
+		expect(portable("[[Blocked]] no access. **Unblock:** read access")).toBe("⛔ **Blocked** no access. 🔓 **Unblock:** read access");
+		expect(portable("## 🚀 Finding")).toBe("## 🚀 Finding");
+	});
+	test("every label the guidance lists has an emoji", () => {
+		const list = replyGuidance().match(/Labels with an icon: ([^.]+)\./)![1].split(", ");
+		for (const label of list) expect(portable(`**${label}:** x`)).not.toBe(`**${label}:** x`);
+	});
+	test("code, fences and question choice lines are left alone", () => {
+		const fenced = "```\n[[Done]] **Next:**\n```";
+		expect(portable(fenced)).toBe(fenced);
+		expect(portable("`[[Done]]`")).toBe("`[[Done]]`");
+		const q = ":::question\nShip it? [[Decision]]\n\n- [ ] [[Done]] now\nRecommended: [[Done]] now\n:::\n[[Done]]";
+		expect(portable(q)).toBe(":::question\nShip it? 🔀 **Decision**\n\n- [ ] [[Done]] now\nRecommended: [[Done]] now\n:::\n✅ **Done**");
+	});
+	test("tool fields default to the Inbox body and can be extended", () => {
+		expect(portableFields(undefined)).toEqual({ plannotator_inbox: ["body"] });
+		expect(portableFields("plannotator_inbox:body, linear_comment:body,linear_comment:title")).toEqual({ plannotator_inbox: ["body"], linear_comment: ["body", "title"] });
+	});
 });
