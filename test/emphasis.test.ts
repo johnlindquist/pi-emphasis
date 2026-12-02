@@ -66,6 +66,72 @@ describe("what is left alone", () => {
 	});
 	test("inline code", () => expect(plain("`[[Done]] → **x**`")).toBe("`[[Done]] → **x**`"));
 	test("escaped asterisks", () => expect(plain("\\*\\*not bold\\*\\*")).toBe("\\*\\*not bold\\*\\*"));
+	test("double-backtick inline code containing single backticks", () => {
+		expect(plain("Use `` `**not bold**` `` here")).toBe("Use `` `**not bold**` `` here");
+	});
+	test("intraword double underscores", () => {
+		expect(plain("Check foo__bar__baz identifier")).toBe("Check foo__bar__baz identifier");
+		expect(plain("Check __bold__ word")).toBe("Check __<mdLink>bold</>__ word");
+	});
+});
+
+describe("markdown links and URLs", () => {
+	// Real ANSI escapes contain `\x1b[`, whose `[` breaks CommonMark link parsing if injected inside `[...]`.
+	const ansiTheme = {
+		fg: (_color: string, text: string) => `\x1b[38;2;122;162;247m${text}\x1b[39m`,
+		getFgAnsi: () => "\x1b[38;2;122;162;247m",
+		getBgAnsi: () => "\x1b[48;2;30;32;48m",
+	} as unknown as ThemeLike;
+	const ansiPalette = createPalette(ansiTheme);
+
+	test("inline code inside a link inside bold restores color after the link, never inside brackets", () => {
+		const input = "- **`item-1` (step 1, [`org/repo#443`](https://example.com/pull/443)):** done";
+		const out = decorate(input, ansiPalette);
+		expect(out).toContain("[`org/repo#443`](https://example.com/pull/443)\x1b[38;2;122;162;247m):");
+		expect(out).not.toMatch(/\[`org\/repo#443`\x1b/);
+	});
+
+	test("bold, arrows, checks, and crosses inside link labels stay free of ANSI escapes", () => {
+		for (const input of [
+			"See [**PR #443**](https://example.com/pull/443) now",
+			"See [a → b](https://example.com) now",
+			"See [✓ Passed](https://example.com) now",
+			"See [✗ Failed](https://example.com) now",
+			"See [`a[0]`](https://example.com/x_(y)) now",
+			"See [a → b][ref] now",
+			"![✓ **ok**](https://example.com/a__b.png)",
+		]) {
+			expect(decorate(input, ansiPalette)).toBe(input);
+		}
+	});
+
+	test("dunders inside link hrefs, autolinks, and bare URLs are left untouched", () => {
+		expect(decorate("See [init](https://example.com/blob/__init__.py) now", ansiPalette))
+			.toBe("See [init](https://example.com/blob/__init__.py) now");
+		expect(decorate("Visit https://example.com/a__b__c now", ansiPalette))
+			.toBe("Visit https://example.com/a__b__c now");
+		expect(decorate("**See <https://example.com/a__b__c> ok**", ansiPalette))
+			.toContain("<https://example.com/a__b__c>\x1b[38;2;122;162;247m ok");
+	});
+
+	test("bare URLs inside bold keep closing ANSI after whitespace so autolink href and right-flanking ** stay clean", () => {
+		expect(decorate("**https://example.com/a__b__c** done", ansiPalette))
+			.toBe("**\x1b[38;2;122;162;247mhttps://example.com/a__b__c** \x1b[39mdone");
+		expect(decorate("**Visit https://example.com/a__b__c.** done", ansiPalette))
+			.toBe("**\x1b[38;2;122;162;247mVisit https://example.com/a__b__c.** \x1b[39mdone");
+		expect(decorate("**Visit (https://example.com/a__b__c):** done", ansiPalette))
+			.toBe("**\x1b[38;2;122;162;247mVisit (https://example.com/a__b__c):** \x1b[39mdone");
+		expect(decorate("**Visit https://example.com/a__b__c today**", ansiPalette))
+			.toBe("**\x1b[38;2;122;162;247mVisit https://example.com/a__b__c \x1b[38;2;122;162;247mtoday\x1b[39m**");
+	});
+
+	test("pills and links on the same line both work, including pills followed by parenthetical notes", () => {
+		expect(plain("[[Done]] See [PR #443](https://example.com/pull/443)"))
+			.toBe("|\uf00c Done| See [PR #443](https://example.com/pull/443)");
+		expect(plain("[[Done]](note)")).toBe("|\uf00c Done|(note)");
+		expect(decorate('[**title**](https://example.com/a_(b) "c ) d")', ansiPalette))
+			.toBe('[**title**](https://example.com/a_(b) "c ) d")');
+	});
 });
 
 test("arrows, checks and crosses take their colors", () => {

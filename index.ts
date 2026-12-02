@@ -188,7 +188,7 @@ function withLabelIcon(label: string): string {
 }
 
 // A line's leading bold label, after an optional list marker or tree connector.
-const LEAD_LABEL = /^(\s*(?:[-*+]|\d+\.)?\s*(?:[├└]──\s*)?\*\*)([^*`\n]{1,32})(\*\*)/;
+const LEAD_LABEL = /^(\s*(?:[-*+]|\d+\.)?\s*(?:[├└]──\s*)?\*\*)([^*`[\n]{1,32})(\*\*)/;
 
 function pill(label: string, palette: Palette): string {
 	const style = palette.pills![toneOf(label)];
@@ -202,31 +202,246 @@ function pill(label: string, palette: Palette): string {
 	return `${capL}${style.label}\x1b[1m${pad}${text}${pad}\x1b[22;27m\x1b[39m\x1b[49m${capR}`;
 }
 
-function decorateLine(line: string, palette: Palette, open: string, close: string): string {
-	// Odd parts are inline code spans, which stay untouched.
-	const parts = line.replace(LEAD_LABEL, (_, before: string, label: string, after: string) => before + withLabelIcon(label) + after).split(/(`+[^`]*?`+)/g);
-	let result = "";
-	let inBold: string | undefined;
-	const reopen = () => (inBold ? `\x1b[1m${open}` : "");
-	for (let i = 0; i < parts.length; i++) {
-		const part = parts[i];
-		if (i % 2 === 1) {
-			// Pi's code color ends with a foreground reset; restore the bold color after it.
-			result += inBold ? `${part}${open}` : part;
+/** Match a CommonMark inline code span starting at `start` ('`'). Returns end index, or -1 if unclosed. */
+function matchCodeSpan(line: string, start: number): number {
+	let ticks = 0;
+	while (start + ticks < line.length && line[start + ticks] === "`") ticks++;
+	let i = start + ticks;
+	while (i < line.length) {
+		if (line[i] === "`") {
+			let run = 0;
+			while (i + run < line.length && line[i + run] === "`") run++;
+			if (run === ticks) return i + run;
+			i += run;
+		} else {
+			i++;
+		}
+	}
+	return -1;
+}
+
+/** Match a Markdown inline/reference link or image starting at `start` ('[' or '!['). Returns end index, or -1. */
+function matchMarkdownLink(line: string, start: number): number {
+	let i = start;
+	if (line[i] === "!") {
+		if (line[i + 1] !== "[") return -1;
+		i++;
+	}
+	if (line[i] !== "[") return -1;
+	i++;
+	let depth = 1;
+	while (i < line.length && depth > 0) {
+		const ch = line[i];
+		if (ch === "\\" && i + 1 < line.length) {
+			i += 2;
+		} else if (ch === "`") {
+			const codeEnd = matchCodeSpan(line, i);
+			i = codeEnd !== -1 ? codeEnd : i + 1;
+		} else if (ch === "[") {
+			depth++;
+			i++;
+		} else if (ch === "]") {
+			depth--;
+			i++;
+		} else {
+			i++;
+		}
+	}
+	if (depth !== 0 || i >= line.length) return -1;
+	// Inline link: ](destination [title])
+	if (line[i] === "(") {
+		i++;
+		while (i < line.length && (line[i] === " " || line[i] === "\t")) i++;
+		if (line[i] === "<") {
+			i++;
+			while (i < line.length && line[i] !== ">" && line[i] !== "\n") {
+				i += line[i] === "\\" && i + 1 < line.length ? 2 : 1;
+			}
+			if (line[i] !== ">") return -1;
+			i++;
+		}
+		let parens = 1;
+		let quote: string | undefined;
+		while (i < line.length && parens > 0) {
+			const ch = line[i];
+			if (ch === "\\" && i + 1 < line.length) {
+				i += 2;
+			} else if (quote) {
+				if (ch === quote) quote = undefined;
+				i++;
+			} else if ((ch === '"' || ch === "'") && i > 0 && (line[i - 1] === " " || line[i - 1] === "\t")) {
+				quote = ch;
+				i++;
+			} else if (ch === "(") {
+				parens++;
+				i++;
+			} else if (ch === ")") {
+				parens--;
+				i++;
+			} else {
+				i++;
+			}
+		}
+		return parens === 0 ? i : -1;
+	}
+	// Reference link: ][ref] or ][]
+	if (line[i] === "[") {
+		i++;
+		while (i < line.length && line[i] !== "]") {
+			if (line[i] === "\\" && i + 1 < line.length) i += 2;
+			else if (line[i] === "[") return -1;
+			else i++;
+		}
+		return i < line.length && line[i] === "]" ? i + 1 : -1;
+	}
+	return -1;
+}
+
+/** Match an autolink (<scheme:...>) or bare http(s)/file URL starting at `start`. Returns end index, or -1. */
+function matchUrl(line: string, start: number): number {
+	if (line[start] === "<") {
+		const m = line.slice(start).match(/^<[a-zA-Z][a-zA-Z0-9+.-]*:[^\s<>]+>/);
+		return m ? start + m[0].length : -1;
+	}
+	if ((line[start] === "h" || line[start] === "f") && (start === 0 || !/[A-Za-z0-9]/.test(line[start - 1]))) {
+		const m = line.slice(start).match(/^(?:https?|file):\/\/[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*/);
+		if (m) {
+			// Do not swallow trailing emphasis delimiters (e.g. **https://example.com**) or sentence punctuation.
+			const url = m[0].replace(/(?:\*\*|__|[.,;:!?])+$/, "");
+			if (url.length > 0) return start + url.length;
+		}
+	}
+	return -1;
+}
+
+type LineSegment = { kind: "prose" | "protected" | "bare_url"; text: string };
+
+/** Split a line into prose and protected Markdown spans (inline code, links/images, URLs) so ANSI escapes never corrupt link brackets or hrefs. */
+function segmentLine(line: string): LineSegment[] {
+	const segments: LineSegment[] = [];
+	let proseStart = 0;
+	let i = 0;
+	const flushProse = (end: number) => {
+		if (end > proseStart) segments.push({ kind: "prose", text: line.slice(proseStart, end) });
+	};
+	while (i < line.length) {
+		const ch = line[i];
+		if (ch === "\\" && i + 1 < line.length) {
+			i += 2;
 			continue;
 		}
-		let prose = part;
+		if (ch === "`") {
+			const end = matchCodeSpan(line, i);
+			if (end !== -1) {
+				flushProse(i);
+				segments.push({ kind: "protected", text: line.slice(i, end) });
+				i = end;
+				proseStart = i;
+				continue;
+			}
+			// Skip unclosed backtick run so inner backticks don't mispair.
+			while (i < line.length && line[i] === "`") i++;
+			continue;
+		}
+		if (ch === "[" && line[i + 1] === "[") {
+			// Match [[pill]] before link scanning so `[[Done]](note)` stays a pill rather than a link.
+			const pillMatch = line.slice(i).match(/^\[\[([^\[\]\n]{1,32})\]\]/);
+			if (pillMatch) {
+				i += pillMatch[0].length;
+				continue;
+			}
+		}
+		if (ch === "[" || (ch === "!" && line[i + 1] === "[")) {
+			const end = matchMarkdownLink(line, i);
+			if (end !== -1) {
+				flushProse(i);
+				// Pi's link color ends with a foreground reset (\x1b[39m), so restore bold color after the link closes.
+				segments.push({ kind: "protected", text: line.slice(i, end) });
+				i = end;
+				proseStart = i;
+				continue;
+			}
+		}
+		if (ch === "<" || ch === "h" || ch === "f") {
+			const end = matchUrl(line, i);
+			if (end !== -1) {
+				flushProse(i);
+				segments.push({ kind: ch === "<" ? "protected" : "bare_url", text: line.slice(i, end) });
+				i = end;
+				proseStart = i;
+				continue;
+			}
+		}
+		i++;
+	}
+	flushProse(line.length);
+	return segments;
+}
+
+function decorateLine(line: string, palette: Palette, open: string, close: string): string {
+	const labeled = line.replace(LEAD_LABEL, (_, before: string, label: string, after: string) => before + withLabelIcon(label) + after);
+	const segments = segmentLine(labeled);
+	let result = "";
+	let inBold: string | undefined;
+	// After a bare URL inside bold, defer restoring bold color until whitespace so GFM autolink does not swallow ANSI into the href.
+	let afterBareUrl = false;
+	const reopen = () => (inBold ? `\x1b[1m${open}` : "");
+	for (let s = 0; s < segments.length; s++) {
+		const seg = segments[s];
+		if (seg.kind === "protected") {
+			// Pi's code and link styles end with a foreground reset; restore the bold color after them,
+			// never inside link brackets (where `\x1b[` introduces an unescaped `[` that breaks CommonMark).
+			result += inBold ? `${seg.text}${open}` : seg.text;
+			afterBareUrl = false;
+			continue;
+		}
+		if (seg.kind === "bare_url") {
+			result += seg.text;
+			afterBareUrl = true;
+			continue;
+		}
+		let prose = seg.text;
+		let prefixAfterBareUrl = "";
+		if (afterBareUrl) {
+			afterBareUrl = false;
+			if (inBold && /^[ \t]+/.test(prose)) {
+				const ws = prose.match(/^[ \t]+/)![0];
+				prefixAfterBareUrl = ws + open;
+				prose = prose.slice(ws.length);
+			} else if (inBold) {
+				// Closing bold right after a bare URL (optionally separated by punctuation like `.` or `):`):
+				// place close after the marker so GFM autolink does not swallow `\x1b[39m` into the href.
+				const escapedMarker = inBold === "**" ? "\\*\\*" : "__";
+				const closeMatch = prose.match(new RegExp(`^([^\\s*_\\\\]*)${escapedMarker}([ \\t]*)`));
+				if (closeMatch) {
+					const marker = inBold;
+					inBold = undefined;
+					// After `mdLink` renders the bare URL, foreground color is already reset (`\x1b[39m`).
+					// Keep `${close}` after whitespace (or omit at EOL) so `\x1b` never breaks CommonMark right-flanking `**`.
+					const trailingClose = closeMatch[2] ? `${closeMatch[2]}${close}` : "";
+					prefixAfterBareUrl = `${closeMatch[1]}${marker}${trailingClose}`;
+					prose = prose.slice(closeMatch[0].length);
+				}
+			}
+		}
 		if (process.env.PI_EMPHASIS_PILL_ICONS !== "0") prose = prose.replace(ACTION_LABEL, (_, before: string, word: string, after: string) => `${before}${ACTION_ICONS[word.toLowerCase()]} ${word}${after}`);
 		if (palette.passed) prose = prose.replace(/[✓✔]/g, (m) => palette.passed!(m) + (inBold ? open : ""));
 		if (palette.failed) prose = prose.replace(/[✗✘]/g, (m) => palette.failed!(m) + (inBold ? open : ""));
 		if (palette.arrow) prose = prose.replace(/→/g, (m) => palette.arrow!(m) + (inBold ? open : ""));
 		if (palette.tree) prose = prose.replace(/[├└]──/g, (m) => palette.tree!(m) + (inBold ? open : ""));
-		result += prose.replace(INLINE, (match, slashes: string | undefined, marker: string | undefined, label: string | undefined) => {
+		result += prefixAfterBareUrl + prose.replace(INLINE, (match, slashes: string | undefined, marker: string | undefined, label: string | undefined, offset: number, full: string) => {
 			if (label !== undefined) {
 				if (!palette.pills || !label.trim()) return match;
 				return pill(label, palette) + reopen();
 			}
 			if ((slashes ?? "").length % 2 === 1) return match; // escaped marker
+			if (marker === "__") {
+				// CommonMark forbids intraword __ emphasis (e.g. foo__bar__baz).
+				const prevChar = offset > 0 ? full[offset - 1] : s > 0 ? segments[s - 1].text.slice(-1) : "";
+				const nextChar = offset + match.length < full.length ? full[offset + match.length] : s + 1 < segments.length ? segments[s + 1].text[0] ?? "" : "";
+				if (!inBold && /[A-Za-z0-9]/.test(prevChar)) return match;
+				if (inBold === "__" && /[A-Za-z0-9]/.test(nextChar)) return match;
+			}
 			if (!inBold) {
 				inBold = marker;
 				return `${slashes}${marker}${open}`;
@@ -239,7 +454,7 @@ function decorateLine(line: string, palette: Palette, open: string, close: strin
 		});
 	}
 	// An unclosed span (streaming or literal asterisks) ends its color at the line end.
-	if (inBold) result += close;
+	if (inBold) result += afterBareUrl ? ` ${close}` : close;
 	return result;
 }
 
