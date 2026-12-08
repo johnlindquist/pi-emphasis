@@ -287,7 +287,6 @@ export const colorBold = (markdown: string, palette: Palette | Colorize) =>
 
 export default function emphasis(pi: ExtensionAPI) {
 	let currentTheme: (() => ThemeLike) | undefined;
-	let built: { theme: ThemeLike; palette: Palette } | undefined;
 	pi.on("session_start", (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
 		currentTheme = () => ctx.ui.theme as unknown as ThemeLike;
@@ -300,9 +299,8 @@ export default function emphasis(pi: ExtensionAPI) {
 	});
 	pi.registerMarkdownTransformer((markdown, context) => {
 		if (!currentTheme || context.messageType !== "assistant") return markdown;
-		// Rebuild when the theme changes, so /theme switches recolor new output.
-		const theme = currentTheme();
-		if (built?.theme !== theme) built = { theme, palette: createPalette(theme, process.env.PI_EMPHASIS_COLOR || "mdLink") };
-		return decorate(markdown, built.palette);
+		// Build the palette on every call: pills bake the theme's colors into escapes, and Pi's
+		// theme object keeps its identity when a light/dark switch regenerates its colors.
+		return decorate(markdown, createPalette(currentTheme(), process.env.PI_EMPHASIS_COLOR || "mdLink"));
 	});
 }

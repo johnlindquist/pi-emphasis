@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CONTEXT_WORDS, VOCABULARY, createPalette, decorate, replyGuidance, toneOf, type ThemeLike } from "../index.ts";
+import emphasis, { CONTEXT_WORDS, VOCABULARY, createPalette, decorate, replyGuidance, toneOf, type ThemeLike } from "../index.ts";
 
 // A theme whose colors are readable tags, so tests can assert on what was colored.
 const theme = {
@@ -104,4 +104,24 @@ describe("reply guidance", () => {
 		}
 	});
 	test("addresses any user", () => expect(text).not.toMatch(/\bJohn\b|~\/dev/));
+});
+
+test("pills follow a theme whose colors change in place, as on a light/dark switch", () => {
+	let bg = "dark";
+	const live = {
+		fg: (color: string, text: string) => `<${color}>${text}</>`,
+		getFgAnsi: (color: string) => `\x1b[38;fg-${color}m`,
+		getBgAnsi: (color: string) => `\x1b[48;bg-${bg}-${color}m`,
+	};
+	const handlers: Record<string, (event: unknown, ctx: unknown) => void> = {};
+	let transform: ((markdown: string, context: { messageType: string }) => string) | undefined;
+	emphasis({
+		on: (name: string, handler: (event: unknown, ctx: unknown) => void) => (handlers[name] = handler),
+		registerMarkdownTransformer: (fn: typeof transform) => (transform = fn),
+	} as never);
+	handlers.session_start?.({}, { mode: "tui", ui: { theme: live } });
+	const render = () => transform?.("[[Done]]", { messageType: "assistant" }) ?? "";
+	expect(render()).toContain("bg-dark-toolSuccessBg");
+	bg = "light";
+	expect(render()).toContain("bg-light-toolSuccessBg");
 });
