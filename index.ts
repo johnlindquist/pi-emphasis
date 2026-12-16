@@ -19,6 +19,8 @@ export interface Palette {
 	failed?: Colorize;
 	/** Opening escapes for each pill tone: label colors and the cap color. */
 	pills?: Record<PillTone, { label: string; cap: string }>;
+	/** Opening escapes for Pi's heading color, restored after a pill in a heading. */
+	heading?: string;
 	/** Colors for arrows and tree connectors. */
 	arrow?: Colorize;
 	tree?: Colorize;
@@ -141,6 +143,7 @@ export function createPalette(theme: ThemeLike, boldColor = "mdLink"): Palette {
 			mode: solid(36),
 			owner: solid(34),
 		},
+		heading: theme.getFgAnsi("mdHeading" as never),
 		arrow: fg("accent"),
 		tree: fg("dim"),
 		roundCaps: process.env.PI_EMPHASIS_ROUND_CAPS !== "0",
@@ -150,8 +153,9 @@ export function createPalette(theme: ThemeLike, boldColor = "mdLink"): Palette {
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 // Escaped bold markers, bold markers, or a [[pill]] of 1-32 characters.
 const INLINE = /(\\*)(\*\*|__)|\[\[([^\[\]\n]{1,32})\]\]/g;
+const PILL = /\[\[([^\[\]\n]{1,32})\]\]/g;
 
-/** Apply colors to assistant Markdown, leaving code blocks, inline code and headings alone. */
+/** Apply colors to assistant Markdown, leaving code blocks and inline code alone. Headings get only label icons and pills. */
 export function decorate(markdown: string, palette: Palette): string {
 	const [open, close] = palette.bold("\u0000").split("\u0000") as [string, string];
 	const out: string[] = [];
@@ -165,7 +169,14 @@ export function decorate(markdown: string, palette: Palette): string {
 			fence = fenceMatch[1];
 			out.push(line);
 		} else if (/^ {0,3}#{1,6}\s/.test(line)) {
-			out.push(line.replace(/^( {0,3}#{1,6}\s+)(.+)$/, (_, hashes: string, title: string) => hashes + withLabelIcon(title))); // Pi already colors headings.
+			// Pi already colors and bolds headings; a pill resets that, so the heading style is reopened after it.
+			out.push(
+				line.replace(/^( {0,3}(#{1,6})\s+)(.+)$/, (_, prefix: string, hashes: string, title: string) => {
+					const reopen = palette.heading === undefined ? "" : `${palette.heading}\x1b[1m${hashes.length === 1 ? "\x1b[4m" : ""}`;
+					const parts = withLabelIcon(title).split(/(`+[^`]*?`+)/g);
+					return prefix + parts.map((part, i) => (i % 2 === 1 || !palette.pills ? part : part.replace(PILL, (match, label: string) => (label.trim() ? pill(label, palette) + reopen : match)))).join("");
+				}),
+			);
 		} else {
 			out.push(decorateLine(line, palette, open, close));
 		}
@@ -199,7 +210,8 @@ function pill(label: string, palette: Palette): string {
 	const pad = palette.roundCaps ? "" : "\u00a0";
 	const capL = left ? `${style.cap}${left}\x1b[39m` : "";
 	const capR = right ? `${style.cap}${right}\x1b[39m` : "";
-	return `${capL}${style.label}\x1b[1m${pad}${text}${pad}\x1b[22;27m\x1b[39m\x1b[49m${capR}`;
+	// \x1b[24m keeps an h1's underline off the pill.
+	return `\x1b[24m${capL}${style.label}\x1b[1m${pad}${text}${pad}\x1b[22;27m\x1b[39m\x1b[49m${capR}`;
 }
 
 function decorateLine(line: string, palette: Palette, open: string, close: string): string {

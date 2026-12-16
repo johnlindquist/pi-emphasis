@@ -42,6 +42,14 @@ describe("pills", () => {
 describe("labels", () => {
 	test("a heading takes an icon from its word", () => expect(plain("## Finding")).toBe("## \uf002 Finding"));
 	test("an unknown heading is untouched", () => expect(plain("## What happened")).toBe("## What happened"));
+	test("a pill in a heading is drawn, and the heading color returns after it", () => {
+		expect(plain("## What the billing shows [[Observed]]")).toBe("## What the billing shows |\uf06e Observed|");
+		expect(decorate("## [[Done]] then text", palette)).toMatch(/\x1b\[49m.*\x1b\[38;fg-mdHeadingm\x1b\[1m then text$/);
+		expect(decorate("# [[Done]] x", palette)).toMatch(/\x1b\[38;fg-mdHeadingm\x1b\[1m\x1b\[4m x$/);
+	});
+	test("a heading's bold markers and inline code stay as Pi draws them", () => {
+		expect(plain("## **Bold** `[[Done]]`")).toBe("## **Bold** `[[Done]]`");
+	});
 	test("a leading bold label takes an icon, after list markers and tree connectors", () => {
 		expect(plain("**Cause:** x")).toBe("**<mdLink>\uf0e7 Cause:</>** x");
 		expect(plain("- **Fix:** x")).toBe("- **<mdLink>\uf0ad Fix:</>** x");
